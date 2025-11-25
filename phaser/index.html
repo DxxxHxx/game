@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Flappy Bird Clone - Phaser 2</title>
+    <style>
+        body {
+            margin: 0;
+            background: linear-gradient(180deg, #0c1f3f 0%, #0a1324 60%, #0b1020 100%);
+            color: #e6f4ff;
+            font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+            height: 100vh;
+            overflow: hidden;
+        }
+        #game {
+            width: 100vw;
+            height: 100vh;
+            overflow: hidden;
+        }
+    </style>
+</head>
+<body>
+    <div id="game"></div>
+
+    <!-- Phaser 2.x (ES5 build) -->
+    <script src="https://cdn.jsdelivr.net/npm/phaser@2.6.2/build/phaser.min.js"></script>
+    <script>
+        (function () {
+            var GAME_W = window.innerWidth || 480;
+            var GAME_H = window.innerHeight || 640;
+            var PIPE_GAP = 150;
+            var PIPE_INTERVAL = 1400;
+            var PIPE_SPEED = -180;
+
+            var game = new Phaser.Game(GAME_W, GAME_H, Phaser.AUTO, "game", {
+                preload: preload,
+                create: create,
+                update: update
+            });
+
+            var bird;
+            var pipes;
+            var cursors;
+            var spaceKey;
+            var score = 0;
+            var scoreText;
+            var readyText;
+            var gameOver = false;
+            var pipeTimer;
+            var started = false;
+            var pipeTexture;
+            var bgTexture;
+            var enterKey;
+
+            function preload() {
+                // Load local bird image.
+                game.load.image("bird", "me.png");
+            }
+
+            function create() {
+                game.stage.backgroundColor = "#0a1630";
+                bgTexture = createBackgroundTexture();
+                game.add.sprite(0, 0, bgTexture).fixedToCamera = true;
+
+                pipes = game.add.group();
+                pipes.enableBody = true;
+
+                pipeTexture = createPipeTexture();
+
+                bird = game.add.sprite(120, GAME_H / 2, "bird");
+                bird.anchor.set(0.5);
+                if (bird.width > 72) {
+                    var scale = 72 / bird.width;
+                    bird.scale.set(scale);
+                }
+                game.physics.arcade.enable(bird);
+                bird.body.gravity.y = 950;
+                bird.body.collideWorldBounds = true;
+
+                cursors = game.input.keyboard.createCursorKeys();
+                spaceKey = game.input.keyboard.addKey(Phaser.Keyboard.SPACEBAR);
+                enterKey = game.input.keyboard.addKey(Phaser.Keyboard.ENTER);
+                game.input.onDown.add(flap, this);
+                spaceKey.onDown.add(flap, this);
+                enterKey.onDown.add(flap, this);
+                // Extra key listener to catch TV remote OK/Enter variants.
+                window.addEventListener("keydown", handleRemoteKeys);
+
+                scoreText = game.add.text(12, 10, "Score: 0", {
+                    font: "20px monospace",
+                    fill: "#e6f4ff"
+                });
+                readyText = game.add.text(GAME_W / 2, GAME_H / 2 - 40, "Press SPACE/ENTER/OK or Tap to start", {
+                    font: "18px monospace",
+                    fill: "#9ad8ff"
+                });
+                readyText.anchor.set(0.5);
+
+                start();
+            }
+
+            function start() {
+                score = 0;
+                updateScore();
+                gameOver = false;
+                started = false;
+                bird.reset(120, GAME_H / 2);
+                bird.body.velocity.set(0);
+                bird.angle = 0;
+                pipes.removeAll(true);
+                if (pipeTimer) {
+                    game.time.events.remove(pipeTimer);
+                    pipeTimer = null;
+                }
+            }
+
+            function spawnPipes() {
+                if (gameOver) {
+                    return;
+                }
+                var gapY = game.rnd.integerInRange(120, GAME_H - 200);
+                createPipe(GAME_W + 60, gapY - PIPE_GAP / 2, true);
+                createPipe(GAME_W + 60, gapY + PIPE_GAP / 2, false);
+            }
+
+            function createPipe(x, y, isTop) {
+                var pipe = pipes.create(x, y, pipeTexture);
+                pipe.anchor.set(0.5, isTop ? 1 : 0);
+                pipe.body.velocity.x = PIPE_SPEED;
+                pipe.body.immovable = true;
+                pipe.body.allowGravity = false;
+                pipe.checkWorldBounds = false; // manual cleanup when off-screen
+                pipe.outOfBoundsKill = false;
+                pipe.scorable = isTop; // count score once per pair using top pipe
+            }
+
+            function flap() {
+                if (gameOver) {
+                    restart();
+                    return;
+                }
+                if (!started) {
+                    started = true;
+                    readyText.text = "";
+                    pipeTimer = game.time.events.loop(PIPE_INTERVAL, spawnPipes, this);
+                    spawnPipes(); // drop first pair immediately
+                }
+                bird.body.velocity.y = -320;
+                game.add.tween(bird).to({ angle: -18 }, 100, Phaser.Easing.Linear.None, true);
+            }
+
+            function update() {
+                if (!gameOver) {
+                    game.physics.arcade.overlap(bird, pipes, hitPipe, null, this);
+                    if (bird.y <= 0 || bird.y >= GAME_H - bird.height / 2) {
+                        endGame();
+                    }
+                    if (bird.body.velocity.y < 0) {
+                        bird.angle = Phaser.Math.clamp(bird.angle - 1, -25, 25);
+                    } else {
+                        bird.angle = Phaser.Math.clamp(bird.angle + 0.5, -25, 70);
+                    }
+                    handleScoring();
+                    cleanupPipes();
+                }
+            }
+
+            function handleScoring() {
+                pipes.forEachAlive(function (pipe) {
+                    if (pipe.scorable && !pipe.hasScored && pipe.x + pipe.width / 2 < bird.x) {
+                        pipe.hasScored = true;
+                        score += 1;
+                        updateScore();
+                    }
+                });
+            }
+
+            function hitPipe() {
+                if (gameOver) {
+                    return;
+                }
+                endGame();
+            }
+
+            function endGame() {
+                gameOver = true;
+                if (pipeTimer) {
+                    game.time.events.remove(pipeTimer);
+                    pipeTimer = null;
+                }
+                pipes.forEachAlive(function (pipe) {
+                    pipe.body.velocity.x = 0;
+                });
+                readyText.text = "Game Over - Tap/Space to restart";
+            }
+
+            function restart() {
+                start();
+                readyText.text = "Tap/Space/Enter/OK to flap";
+            }
+
+            function updateScore() {
+                scoreText.text = "Score: " + score;
+            }
+
+            function cleanupPipes() {
+                pipes.forEachAlive(function (pipe) {
+                    if (pipe.x < -pipe.width) {
+                        pipe.kill();
+                    }
+                });
+            }
+
+            // Some TV remotes send different keyCodes for OK/Enter; map them to flap.
+            function handleRemoteKeys(event) {
+                var code = event.keyCode || event.which;
+                // Common Enter/OK codes: 13 (Enter), 32 (Space), 65376 (webOS/IMEs), 29460 (Samsung TV OK)
+                if (code === 13 || code === 32 || code === 65376 || code === 29460) {
+                    flap();
+                }
+            }
+
+            // Simple generated assets to avoid cross-origin issues.
+            function createBackgroundTexture() {
+                var bmd = game.add.bitmapData(GAME_W, GAME_H);
+                var ctx = bmd.ctx;
+                var grad = ctx.createLinearGradient(0, 0, 0, GAME_H);
+                grad.addColorStop(0, "#0b1f3d");
+                grad.addColorStop(1, "#091026");
+                ctx.fillStyle = grad;
+                ctx.fillRect(0, 0, GAME_W, GAME_H);
+                ctx.fillStyle = "rgba(255,255,255,0.08)";
+                for (var i = 0; i < 100; i++) {
+                    var x = Math.random() * GAME_W;
+                    var y = Math.random() * GAME_H;
+                    var r = Math.random() * 2 + 0.5;
+                    ctx.beginPath();
+                    ctx.arc(x, y, r, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+                return bmd;
+            }
+
+            // Create a simple pipe texture so we don't rely on external pipe art.
+            function createPipeTexture() {
+                var pipeWidth = 64;
+                var pipeHeight = 320;
+                var bmd = game.add.bitmapData(pipeWidth, pipeHeight);
+                bmd.ctx.fillStyle = "#4cc570";
+                bmd.ctx.fillRect(0, 0, pipeWidth, pipeHeight);
+                bmd.ctx.fillStyle = "#3aa25a";
+                for (var i = 0; i < pipeHeight; i += 20) {
+                    bmd.ctx.fillRect(8, i + 6, pipeWidth - 16, 8);
+                }
+                bmd.ctx.fillStyle = "rgba(0,0,0,0.08)";
+                bmd.ctx.fillRect(0, 0, pipeWidth, pipeHeight);
+                return bmd;
+            }
+        })();
+    </script>
+</body>
+</html>
